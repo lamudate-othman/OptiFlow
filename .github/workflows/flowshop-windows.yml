@@ -7,7 +7,9 @@ permissions:
   contents: read
 jobs:
   interface:
-    runs-on: windows-latest
+    runs-on: windows-2022
+    env:
+      PYTHONUTF8: '1'
     timeout-minutes: 6
     steps:
       - uses: actions/checkout@v4
@@ -16,7 +18,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - run: python -m pip install Pillow
+      - run: python -m pip install Pillow pywin32
       - run: python -m unittest -v
       - name: Vérifier les fenêtres Tkinter
         shell: python
@@ -28,7 +30,12 @@ jobs:
           from ui import FlowShopApp, TD2
           from pathlib import Path
           import time
-          from PIL import ImageGrab
+          from PIL import Image
+          import win32gui, win32ui, ctypes, traceback
+          def report(kind,error,tb):
+              Path('captures/error.txt').write_text(''.join(traceback.format_exception(kind,error,tb)),encoding='utf-8')
+              sys.__excepthook__(kind,error,tb)
+          sys.excepthook=report
           
           dest=Path('captures')
           dest.mkdir(exist_ok=True)
@@ -47,7 +54,20 @@ jobs:
               update()
               x,y=window.winfo_rootx(),window.winfo_rooty()
               w,h=window.winfo_width(),window.winfo_height()
-              im=ImageGrab.grab(bbox=(x,y,x+w,y+h))
+              hwnd=window.winfo_id()
+              dc=win32gui.GetDC(hwnd)
+              source=win32ui.CreateDCFromHandle(dc)
+              target=source.CreateCompatibleDC()
+              bitmap=win32ui.CreateBitmap()
+              bitmap.CreateCompatibleBitmap(source,w,h)
+              old=target.SelectObject(bitmap)
+              assert ctypes.windll.user32.PrintWindow(ctypes.c_void_p(hwnd),ctypes.c_void_p(target.GetSafeHdc()),3)
+              im=Image.frombytes('RGB',(w,h),bitmap.GetBitmapBits(True),'raw','BGRX',0,1)
+              target.SelectObject(old)
+              target.DeleteDC()
+              source.DeleteDC()
+              win32gui.ReleaseDC(hwnd,dc)
+              win32gui.DeleteObject(bitmap.GetHandle())
               assert len(im.getcolors(100000) or [])>15
               im.save(dest/(name+'.png'))
           
@@ -82,7 +102,8 @@ jobs:
           finally:
               app.destroy()
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: flowshop-windows
-          path: captures/*.png
+          path: captures/
           retention-days: 2
